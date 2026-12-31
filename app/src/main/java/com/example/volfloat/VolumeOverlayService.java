@@ -119,7 +119,6 @@ public class VolumeOverlayService extends Service {
                         params.x = Math.min(maxX, Math.max(0, startX + dx));
                         params.y = Math.min(maxY, Math.max(0, startY + dy));
                         if (overlayView != null) {
-                            wm.updateViewLayout(overlayView, params);
                         }
                     }
                     return true;
@@ -166,7 +165,6 @@ public class VolumeOverlayService extends Service {
         }
         overlayView.setAlpha(visible ? 1.0f : 0.45f);
         if (wm != null && overlayView != null) {
-            try { wm.updateViewLayout(overlayView, params); } catch (Exception ignored) {}
         }
     }
 
