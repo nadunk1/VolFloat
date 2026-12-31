@@ -10,7 +10,9 @@ import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -21,6 +23,10 @@ import android.widget.TextView;
 public class VolumeOverlayService extends Service {
     private WindowManager wm;
     private View overlayView;
+    private final Handler hideHandler = new Handler(Looper.getMainLooper());
+    private static final long AUTO_HIDE_MS = 3000L;
+    private boolean buttonsHidden = false;
+    private final Runnable autoHideRunnable = () -> setButtonsVisible(false);
     private AudioManager audio;
 
     @Override
@@ -78,54 +84,61 @@ public class VolumeOverlayService extends Service {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT
         );
-        params.gravity = Gravity.TOP | Gravity.END;
-        params.x = 24;
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.x = Math.max(0, dm.widthPixels - 220);
         params.y = 400;
 
         box.setOnTouchListener(new View.OnTouchListener() {
-            int startX, startY;
-            float touchX, touchY;
-            boolean dragging;
+        int startX, startY;
+        float touchX, touchY;
+        boolean dragging;
 
-            @Override
-            public boolean onTouch(View v, MotionEvent e) {
-                switch (e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        startX = params.x;
-                        startY = params.y;
-                        touchX = e.getRawX();
-                        touchY = e.getRawY();
-                        dragging = false;
-                        return true;
-                    case MotionEvent.ACTION_MOVE: {
-                        int dx = (int) (e.getRawX() - touchX);
-                        int dy = (int) (e.getRawY() - touchY);
-                        if (!dragging && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) {
-                            dragging = true;
-                        }
-                        if (dragging) {
-                            params.x = Math.max(0, startX - dx);
-                            params.y = Math.max(0, startY + dy);
-                            if (overlayView != null) {
-                                wm.updateViewLayout(overlayView, params);
-                            }
-                        }
-                        return true;
+        @Override
+        public boolean onTouch(View v, MotionEvent e) {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            int maxX = Math.max(0, dm.widthPixels - v.getWidth());
+            int maxY = Math.max(0, dm.heightPixels - v.getHeight());
+
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                        resetAutoHide();
+                    startX = params.x;
+                    startY = params.y;
+                    touchX = e.getRawX();
+                    touchY = e.getRawY();
+                    dragging = false;
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    int dx = (int) (e.getRawX() - touchX);
+                    int dy = (int) (e.getRawY() - touchY);
+                    if (!dragging && (Math.hypot(dx, dy) > 14)) {
+                        dragging = true;
                     }
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        if (!dragging) {
-                            v.performClick();
+                    if (dragging) {
+                        params.x = Math.min(maxX, Math.max(0, startX + dx));
+                        params.y = Math.min(maxY, Math.max(0, startY + dy));
+                        if (overlayView != null) {
+                            wm.updateViewLayout(overlayView, params);
                         }
-                        dragging = false;
-                        return true;
+                    }
+                    return true;
                 }
-                return false;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (!dragging) {
+                        v.performClick();
+                    }
+                    dragging = false;
+                    return true;
             }
-        });
+            return false;
+        }
+    });
 
         overlayView = box;
         wm.addView(overlayView, params);
+        resetAutoHide();
     }
 
     private TextView makeBtn(String label, Runnable action) {
@@ -135,8 +148,32 @@ public class VolumeOverlayService extends Service {
         tv.setTextSize(22f);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(28, 12, 28, 12);
-        tv.setOnClickListener(v -> action.run());
+        tv.setOnClickListener(v -> { resetAutoHide(); action.run(); });
         return tv;
+    }
+
+
+    private void setButtonsVisible(boolean visible) {
+        buttonsHidden = !visible;
+        if (!(overlayView instanceof android.view.ViewGroup)) return;
+        android.view.ViewGroup vg = (android.view.ViewGroup) overlayView;
+        for (int i = 0; i < vg.getChildCount(); i++) {
+            View child = vg.getChildAt(i);
+            // Keep first child as compact handle when hidden, hide +/- buttons
+            if (vg.getChildCount() > 1 && i > 0) {
+                child.setVisibility(visible ? View.VISIBLE : View.GONE);
+            }
+        }
+        overlayView.setAlpha(visible ? 1.0f : 0.45f);
+        if (wm != null && overlayView != null) {
+            try { wm.updateViewLayout(overlayView, params); } catch (Exception ignored) {}
+        }
+    }
+
+    private void resetAutoHide() {
+        setButtonsVisible(true);
+        hideHandler.removeCallbacks(autoHideRunnable);
+        hideHandler.postDelayed(autoHideRunnable, AUTO_HIDE_MS);
     }
 
     @Override
