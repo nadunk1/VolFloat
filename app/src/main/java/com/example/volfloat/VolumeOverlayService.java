@@ -85,28 +85,40 @@ public class VolumeOverlayService extends Service {
         box.setOnTouchListener(new View.OnTouchListener() {
             int startX, startY;
             float touchX, touchY;
-            boolean moved;
+            boolean dragging;
 
             @Override
             public boolean onTouch(View v, MotionEvent e) {
-                switch (e.getAction()) {
+                switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         startX = params.x;
                         startY = params.y;
                         touchX = e.getRawX();
                         touchY = e.getRawY();
-                        moved = false;
-                        return false;
-                    case MotionEvent.ACTION_MOVE:
+                        dragging = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
                         int dx = (int) (e.getRawX() - touchX);
                         int dy = (int) (e.getRawY() - touchY);
-                        if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true;
-                        params.x = startX - dx;
-                        params.y = startY + dy;
-                        wm.updateViewLayout(box, params);
-                        return moved;
+                        if (!dragging && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) {
+                            dragging = true;
+                        }
+                        if (dragging) {
+                            params.x = Math.max(0, startX - dx);
+                            params.y = Math.max(0, startY + dy);
+                            if (overlayView != null) {
+                                wm.updateViewLayout(overlayView, params);
+                            }
+                        }
+                        return true;
+                    }
                     case MotionEvent.ACTION_UP:
-                        return moved;
+                    case MotionEvent.ACTION_CANCEL:
+                        if (!dragging) {
+                            v.performClick();
+                        }
+                        dragging = false;
+                        return true;
                 }
                 return false;
             }
