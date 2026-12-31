@@ -24,10 +24,12 @@ public class VolumeOverlayService extends Service {
     private WindowManager.LayoutParams overlayParams;
     private View overlayView;
     private AudioManager audioManager;
+    private boolean isAttached = false;
+    private boolean buttonsVisible = true;
 
     private final Handler hideHandler = new Handler(Looper.getMainLooper());
-    private static final long AUTO_HIDE_MS = 3000L;
-    private final Runnable autoHideRunnable = () -> setButtonsVisible(false);
+    private static final long AUTO_HIDE_MS = 3500L;
+    private final Runnable autoHideRunnable = () -> applyVisibility(false, false);
 
     @Override
     public void onCreate() {
@@ -50,7 +52,13 @@ public class VolumeOverlayService extends Service {
         bg.setStroke(2, 0x33FFFFFF);
         box.setBackground(bg);
 
-        TextView handle = makeBtn("⋮", () -> resetAutoHide());
+        TextView handle = new TextView(this);
+        handle.setText("⋮");
+        handle.setTextColor(Color.WHITE);
+        handle.setTextSize(22f);
+        handle.setGravity(Gravity.CENTER);
+        handle.setPadding(24, 14, 24, 14);
+
         TextView volUp = makeBtn("+", () -> adjustVolume(AudioManager.ADJUST_RAISE));
         TextView volDown = makeBtn("-", () -> adjustVolume(AudioManager.ADJUST_LOWER));
 
@@ -82,13 +90,17 @@ public class VolumeOverlayService extends Service {
 
             @Override
             public boolean onTouch(View v, MotionEvent e) {
+                if (!isAttached || overlayView == null || overlayParams == null || wm == null) {
+                    return false;
+                }
                 DisplayMetrics metrics = getResources().getDisplayMetrics();
-                int maxX = Math.max(0, metrics.widthPixels - box.getWidth());
-                int maxY = Math.max(0, metrics.heightPixels - box.getHeight());
+                int w = Math.max(handle.getWidth(), box.getWidth());
+                int h = Math.max(handle.getHeight(), box.getHeight());
+                int maxX = Math.max(0, metrics.widthPixels - w);
+                int maxY = Math.max(0, metrics.heightPixels - h);
 
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        resetAutoHide();
                         startX = overlayParams.x;
                         startY = overlayParams.y;
                         downX = e.getRawX();
@@ -98,20 +110,22 @@ public class VolumeOverlayService extends Service {
                     case MotionEvent.ACTION_MOVE: {
                         float dx = e.getRawX() - downX;
                         float dy = e.getRawY() - downY;
-                        if (!dragging && Math.hypot(dx, dy) > 14f) {
+                        if (!dragging && Math.hypot(dx, dy) > 16f) {
                             dragging = true;
                         }
                         if (dragging) {
                             overlayParams.x = Math.min(maxX, Math.max(0, startX + Math.round(dx)));
                             overlayParams.y = Math.min(maxY, Math.max(0, startY + Math.round(dy)));
-                            wm.updateViewLayout(overlayView, overlayParams);
+                            safeUpdateLayout();
                         }
                         return true;
                     }
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
                         if (!dragging) {
-                            v.performClick();
+                            applyVisibility(true, true);
+                        } else {
+                            scheduleHide();
                         }
                         dragging = false;
                         return true;
@@ -120,18 +134,34 @@ public class VolumeOverlayService extends Service {
             }
         };
 
-        box.setOnTouchListener(dragListener);
         handle.setOnTouchListener(dragListener);
 
         overlayView = box;
-        wm.addView(overlayView, overlayParams);
-        resetAutoHide();
+        try {
+            wm.addView(overlayView, overlayParams);
+            isAttached = true;
+            applyVisibility(true, true);
+        } catch (Exception ignored) {
+            overlayView = null;
+            isAttached = false;
+        }
+    }
+
+    private void safeUpdateLayout() {
+        if (!isAttached || wm == null || overlayView == null || overlayParams == null) return;
+        try {
+            wm.updateViewLayout(overlayView, overlayParams);
+        } catch (Exception ignored) {
+        }
     }
 
     private void adjustVolume(int direction) {
-        resetAutoHide();
+        scheduleHide();
         if (audioManager != null) {
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
+            try {
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -146,23 +176,23 @@ public class VolumeOverlayService extends Service {
         return tv;
     }
 
-    private void setButtonsVisible(boolean visible) {
+    private void applyVisibility(boolean visible, boolean reschedule) {
         if (!(overlayView instanceof ViewGroup)) return;
         ViewGroup vg = (ViewGroup) overlayView;
-        for (int i = 1; i < vg.getChildCount(); i++) {
-            vg.getChildAt(i).setVisibility(visible ? View.VISIBLE : View.GONE);
-        }
-        overlayView.setAlpha(visible ? 1.0f : 0.45f);
-        if (wm != null && overlayView != null && overlayParams != null) {
-            try {
-                wm.updateViewLayout(overlayView, overlayParams);
-            } catch (Exception ignored) {
+        if (buttonsVisible != visible) {
+            buttonsVisible = visible;
+            for (int i = 1; i < vg.getChildCount(); i++) {
+                vg.getChildAt(i).setVisibility(visible ? View.VISIBLE : View.GONE);
             }
+            overlayView.setAlpha(visible ? 1.0f : 0.45f);
+            safeUpdateLayout();
+        }
+        if (reschedule) {
+            scheduleHide();
         }
     }
 
-    private void resetAutoHide() {
-        setButtonsVisible(true);
+    private void scheduleHide() {
         hideHandler.removeCallbacks(autoHideRunnable);
         hideHandler.postDelayed(autoHideRunnable, AUTO_HIDE_MS);
     }
@@ -170,6 +200,7 @@ public class VolumeOverlayService extends Service {
     @Override
     public void onDestroy() {
         hideHandler.removeCallbacks(autoHideRunnable);
+        isAttached = false;
         if (wm != null && overlayView != null) {
             try {
                 wm.removeView(overlayView);
