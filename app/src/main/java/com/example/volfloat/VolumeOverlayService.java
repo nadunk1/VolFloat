@@ -1,8 +1,5 @@
 package com.example.volfloat;
 
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.graphics.Color;
@@ -13,131 +10,129 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 public class VolumeOverlayService extends Service {
     private WindowManager wm;
+    private WindowManager.LayoutParams overlayParams;
     private View overlayView;
+    private AudioManager audioManager;
+
     private final Handler hideHandler = new Handler(Looper.getMainLooper());
     private static final long AUTO_HIDE_MS = 3000L;
-    private boolean buttonsHidden = false;
     private final Runnable autoHideRunnable = () -> setButtonsVisible(false);
-    private AudioManager audio;
 
     @Override
     public void onCreate() {
         super.onCreate();
-        audio = (AudioManager) getSystemService(AUDIO_SERVICE);
-        startAsForeground();
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
         showOverlay();
     }
 
-    private void startAsForeground() {
-        String chId = "volfloat_ch";
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel ch = new NotificationChannel(
-                    chId, "VolFloat", NotificationManager.IMPORTANCE_LOW);
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm != null) nm.createNotificationChannel(ch);
-            Notification n = new Notification.Builder(this, chId)
-                    .setContentTitle("VolFloat active")
-                    .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
-                    .build();
-            startForeground(1, n);
-        }
-    }
-
     private void showOverlay() {
-        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        if (wm == null || overlayView != null) return;
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER);
-        box.setPadding(16, 16, 16, 16);
+        box.setPadding(10, 14, 10, 14);
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#CC141622"));
-        bg.setCornerRadius(40f);
+        bg.setColor(0xCC121212);
+        bg.setCornerRadius(36f);
+        bg.setStroke(2, 0x33FFFFFF);
         box.setBackground(bg);
 
-        TextView up = makeBtn("+", () -> audio.adjustStreamVolume(
-                AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI));
-        TextView down = makeBtn("-", () -> audio.adjustStreamVolume(
-                AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI));
+        TextView handle = makeBtn("⋮", () -> resetAutoHide());
+        TextView volUp = makeBtn("+", () -> adjustVolume(AudioManager.ADJUST_RAISE));
+        TextView volDown = makeBtn("-", () -> adjustVolume(AudioManager.ADJUST_LOWER));
 
-        box.addView(up);
-        box.addView(down);
+        box.addView(handle);
+        box.addView(volUp);
+        box.addView(volDown);
 
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
 
-        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+        overlayParams = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT
         );
-        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        params.gravity = Gravity.TOP | Gravity.START;
-        params.x = Math.max(0, dm.widthPixels - 220);
-        params.y = 400;
 
-        box.setOnTouchListener(new View.OnTouchListener() {
-        int startX, startY;
-        float touchX, touchY;
-        boolean dragging;
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        overlayParams.gravity = Gravity.TOP | Gravity.START;
+        overlayParams.x = Math.max(0, dm.widthPixels - 180);
+        overlayParams.y = Math.max(0, dm.heightPixels / 3);
 
-        @Override
-        public boolean onTouch(View v, MotionEvent e) {
-            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-            int maxX = Math.max(0, dm.widthPixels - v.getWidth());
-            int maxY = Math.max(0, dm.heightPixels - v.getHeight());
+        View.OnTouchListener dragListener = new View.OnTouchListener() {
+            int startX, startY;
+            float downX, downY;
+            boolean dragging;
 
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                DisplayMetrics metrics = getResources().getDisplayMetrics();
+                int maxX = Math.max(0, metrics.widthPixels - box.getWidth());
+                int maxY = Math.max(0, metrics.heightPixels - box.getHeight());
+
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
                         resetAutoHide();
-                    startX = params.x;
-                    startY = params.y;
-                    touchX = e.getRawX();
-                    touchY = e.getRawY();
-                    dragging = false;
-                    return true;
-                case MotionEvent.ACTION_MOVE: {
-                    int dx = (int) (e.getRawX() - touchX);
-                    int dy = (int) (e.getRawY() - touchY);
-                    if (!dragging && (Math.hypot(dx, dy) > 14)) {
-                        dragging = true;
-                    }
-                    if (dragging) {
-                        params.x = Math.min(maxX, Math.max(0, startX + dx));
-                        params.y = Math.min(maxY, Math.max(0, startY + dy));
-                        if (overlayView != null) {
+                        startX = overlayParams.x;
+                        startY = overlayParams.y;
+                        downX = e.getRawX();
+                        downY = e.getRawY();
+                        dragging = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = e.getRawX() - downX;
+                        float dy = e.getRawY() - downY;
+                        if (!dragging && Math.hypot(dx, dy) > 14f) {
+                            dragging = true;
                         }
+                        if (dragging) {
+                            overlayParams.x = Math.min(maxX, Math.max(0, startX + Math.round(dx)));
+                            overlayParams.y = Math.min(maxY, Math.max(0, startY + Math.round(dy)));
+                            wm.updateViewLayout(overlayView, overlayParams);
+                        }
+                        return true;
                     }
-                    return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        if (!dragging) {
+                            v.performClick();
+                        }
+                        dragging = false;
+                        return true;
                 }
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    if (!dragging) {
-                        v.performClick();
-                    }
-                    dragging = false;
-                    return true;
+                return false;
             }
-            return false;
-        }
-    });
+        };
+
+        box.setOnTouchListener(dragListener);
+        handle.setOnTouchListener(dragListener);
 
         overlayView = box;
-        wm.addView(overlayView, params);
+        wm.addView(overlayView, overlayParams);
         resetAutoHide();
+    }
+
+    private void adjustVolume(int direction) {
+        resetAutoHide();
+        if (audioManager != null) {
+            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
+        }
     }
 
     private TextView makeBtn(String label, Runnable action) {
@@ -146,25 +141,23 @@ public class VolumeOverlayService extends Service {
         tv.setTextColor(Color.WHITE);
         tv.setTextSize(22f);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(28, 12, 28, 12);
-        tv.setOnClickListener(v -> { resetAutoHide(); action.run(); });
+        tv.setPadding(24, 14, 24, 14);
+        tv.setOnClickListener(v -> action.run());
         return tv;
     }
 
-
     private void setButtonsVisible(boolean visible) {
-        buttonsHidden = !visible;
-        if (!(overlayView instanceof android.view.ViewGroup)) return;
-        android.view.ViewGroup vg = (android.view.ViewGroup) overlayView;
-        for (int i = 0; i < vg.getChildCount(); i++) {
-            View child = vg.getChildAt(i);
-            // Keep first child as compact handle when hidden, hide +/- buttons
-            if (vg.getChildCount() > 1 && i > 0) {
-                child.setVisibility(visible ? View.VISIBLE : View.GONE);
-            }
+        if (!(overlayView instanceof ViewGroup)) return;
+        ViewGroup vg = (ViewGroup) overlayView;
+        for (int i = 1; i < vg.getChildCount(); i++) {
+            vg.getChildAt(i).setVisibility(visible ? View.VISIBLE : View.GONE);
         }
         overlayView.setAlpha(visible ? 1.0f : 0.45f);
-        if (wm != null && overlayView != null) {
+        if (wm != null && overlayView != null && overlayParams != null) {
+            try {
+                wm.updateViewLayout(overlayView, overlayParams);
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -176,8 +169,13 @@ public class VolumeOverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        hideHandler.removeCallbacks(autoHideRunnable);
         if (wm != null && overlayView != null) {
-            wm.removeView(overlayView);
+            try {
+                wm.removeView(overlayView);
+            } catch (Exception ignored) {
+            }
+            overlayView = null;
         }
         super.onDestroy();
     }
