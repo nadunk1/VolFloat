@@ -1,7 +1,12 @@
 package com.example.volfloat;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
@@ -20,6 +25,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 public class VolumeOverlayService extends Service {
+    private static final String CHANNEL_ID = "volfloat_overlay";
+    private static final int NOTIFICATION_ID = 1;
+
     private WindowManager wm;
     private WindowManager.LayoutParams overlayParams;
     private View overlayView;
@@ -36,7 +44,60 @@ public class VolumeOverlayService extends Service {
         super.onCreate();
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        startAsForeground();
         showOverlay();
+        return START_STICKY;
+    }
+
+    private void startAsForeground() {
+        NotificationManager notifications =
+                (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID,
+                    "Volume Overlay",
+                    NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription("Keeps the floating volume controls running");
+            if (notifications != null) {
+                notifications.createNotificationChannel(channel);
+            }
+        }
+
+        PendingIntent openApp = PendingIntent.getActivity(
+                this,
+                0,
+                new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        Notification notification;
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder = new Notification.Builder(this, CHANNEL_ID);
+        } else {
+            builder = new Notification.Builder(this);
+        }
+        notification = builder
+                .setContentTitle("VolFloat")
+                .setContentText("Floating volume controls are running")
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentIntent(openApp)
+                .setOngoing(true)
+                .build();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            );
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
     }
 
     private void showOverlay() {
@@ -201,6 +262,7 @@ public class VolumeOverlayService extends Service {
     public void onDestroy() {
         hideHandler.removeCallbacks(autoHideRunnable);
         isAttached = false;
+        stopForeground(Service.STOP_FOREGROUND_REMOVE);
         if (wm != null && overlayView != null) {
             try {
                 wm.removeView(overlayView);
